@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { waitFor } from '@althar/testing'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { type Command, startApart, startHere } from '../src/spawner'
 
@@ -17,8 +17,9 @@ const alive = (pid: number) => {
         .replace(/^.*\) /, '')
         .split(' ')[0] !== 'Z'
     )
-  } catch {
-    return false
+  } catch (error) {
+    // A denied probe does not prove exit; Windows can deny access while the process is still terminating.
+    return ['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')
   }
 }
 
@@ -29,6 +30,24 @@ const stopChild = (pid: number) => {
     if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
   }
 }
+
+it('does not treat a denied liveness probe as a completed exit', () => {
+  const kill = vi.spyOn(process, 'kill')
+  try {
+    for (const code of ['EPERM', 'EACCES']) {
+      kill.mockImplementationOnce(() => {
+        throw Object.assign(new Error('Access denied'), { code })
+      })
+      expect(alive(123)).toBe(true)
+    }
+    kill.mockImplementationOnce(() => {
+      throw Object.assign(new Error('No such process'), { code: 'ESRCH' })
+    })
+    expect(alive(123)).toBe(false)
+  } finally {
+    kill.mockRestore()
+  }
+})
 
 describe.each([
   ['runner thread', (command: Command) => startApart(command, 1)],
